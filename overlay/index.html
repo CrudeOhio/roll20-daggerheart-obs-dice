@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Daggerheart 3D Dice Overlay - OBS Studio</title>
+    <!-- Google Fonts: Yrsa (serif de Roll20/Demiplane), Plus Jakarta Sans y Cinzel -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;900&family=Plus+Jakarta+Sans:wght@600;700;800;900&family=Yrsa:wght@600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="styles.css">
+    <!-- Three.js y Cannon.js para Renderizado 3D y Físicas -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/cannon.js/0.6.2/cannon.min.js"></script>
+</head>
+<body>
+    <!-- Canvas de renderizado 3D con fondo transparente -->
+    <canvas id="dice-canvas"></canvas>
+
+    <!-- Tarjeta estilo Roll20 / Demiplane Daggerheart -->
+    <div id="ui-container" class="hidden">
+        <div id="character-badge" class="character-badge">Jugador</div>
+
+        <div id="outcome-card" class="outcome-card hope-theme">
+            <div class="dh-card-top">
+                <div class="dh-card-titles">
+                    <div id="roll-source" class="dh-roll-source">KNOWLEDGE</div>
+                    <div id="roll-name" class="dh-roll-name">TRAIT ROLL</div>
+                </div>
+                <div class="dh-total-box">
+                    <span id="total-val">11</span>
+                </div>
+            </div>
+
+            <div class="dh-card-divider"></div>
+
+            <div class="dh-card-bottom">
+                <div id="dice-breakdown" class="dice-breakdown"></div>
+                <div id="outcome-pill" class="dh-outcome-pill">CON ESPERANZA</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Panel de Control y Pruebas Manuales (oculto automáticamente dentro de OBS) -->
+    <div id="test-controls" class="test-controls">
+        <div class="test-controls-title">⚙️ Pruebas de Lanzamiento</div>
+        <button onclick="testRoll('HOPE')">🎲 Tirada Esperanza</button>
+        <button onclick="testRoll('FEAR')">🔥 Tirada Miedo</button>
+        <button onclick="testRoll('CRITICAL')">✨ ¡Éxito Crítico!</button>
+        <button onclick="testRoll('DAMAGE')">⚔️ Tirada Daño (d6)</button>
+        <button onclick="testRoll('RALLY')">🎵 Dado Rally (d6)</button>
+        <button onclick="testRoll('D4')">💎 Tirada d4 (Cristal)</button>
+        <button onclick="clearDice()">🧹 Limpiar Dados</button>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>
