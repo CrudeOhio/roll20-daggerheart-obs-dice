@@ -2,6 +2,8 @@
 
 Sistema 100% local y portátil (sin Node.js, Python ni ejecutables `.exe`) que captura en tiempo real las tiradas de **Daggerheart** en **Roll20** (ficha de Demiplane Nexus) y las muestra con dados 3D y tarjetas de resultado sobre fondo transparente en **OBS Studio**.
 
+> 💡 Proyecto desarrollado con **Vibe Coding**.
+
 ---
 
 ## 🌟 Características
