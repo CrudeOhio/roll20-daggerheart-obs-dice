@@ -176,6 +176,15 @@ body.mode-card .outcome-card {
     100% { transform: scale(1.01); }
 }
 
+@keyframes critGlow {
+    0% { box-shadow: 0 12px 36px rgba(0, 0, 0, 0.75), 0 0 22px rgba(129, 204, 195, 0.35); }
+    100% { box-shadow: 0 12px 36px rgba(0, 0, 0, 0.75), 0 0 34px rgba(129, 204, 195, 0.65); }
+}
+
+body.mode-card .outcome-card.critical-theme {
+    animation: critGlow 1.5s infinite alternate ease-in-out;
+}
+
 /* Cabecera superior: Rasgo/Origen + Tipo a la izquierda, Total en caja negra a la derecha */
 .dh-card-top {
     display: flex;

@@ -77,8 +77,22 @@ local active_port = nil
 local timer_active = false
 local clients = {}
 
+local MAX_ROLL_HISTORY = 20
+local MAX_REQUEST_BYTES = 65536
+
 local roll_seq = 0
 local latest_roll_json = nil
+local roll_history = {}
+
+local function record_roll(json_str)
+    roll_seq = roll_seq + 1
+    latest_roll_json = json_str
+    table.insert(roll_history, { seq = roll_seq, json = json_str })
+    while #roll_history > MAX_ROLL_HISTORY do
+        table.remove(roll_history, 1)
+    end
+    return roll_seq
+end
 
 -- ---------------------------------------------------------------------------
 -- Utilidades de archivos y rutas
@@ -146,20 +160,36 @@ local function handle_http_request(method, raw_path, body)
         if trimmed == "" or trimmed:sub(1, 1) ~= "{" then
             return build_http_response("400 Bad Request", "application/json; charset=utf-8", '{"ok":false,"error":"invalid_json"}')
         end
-        roll_seq = roll_seq + 1
-        latest_roll_json = trimmed
-        obs.script_log(obs.LOG_INFO, string.format("[Daggerheart] Tirada #%d recibida (%d bytes)", roll_seq, #trimmed))
-        local json = string.format('{"ok":true,"seq":%d}', roll_seq)
+        local seq = record_roll(trimmed)
+        obs.script_log(obs.LOG_INFO, string.format("[Daggerheart] Tirada #%d recibida (%d bytes)", seq, #trimmed))
+        local json = string.format('{"ok":true,"seq":%d}', seq)
         return build_http_response("200 OK", "application/json; charset=utf-8", json)
     end
 
     if method == "GET" and path == "/latest" then
-        local since = tonumber(query:match("since=(%d+)")) or 0
-        if latest_roll_json ~= nil and roll_seq > since then
-            local json = string.format('{"seq":%d,"roll":%s}', roll_seq, latest_roll_json)
+        local since_str = query:match("since=(%d+)")
+        if since_str == nil then
+            if latest_roll_json ~= nil then
+                local json = string.format('{"seq":%d,"roll":%s,"rolls":[]}', roll_seq, latest_roll_json)
+                return build_http_response("200 OK", "application/json; charset=utf-8", json)
+            end
+            local json = string.format('{"seq":%d,"roll":null,"rolls":[]}', roll_seq)
             return build_http_response("200 OK", "application/json; charset=utf-8", json)
         end
-        local json = string.format('{"seq":%d,"roll":null}', roll_seq)
+
+        local since = tonumber(since_str) or 0
+        local pending = {}
+        for _, entry in ipairs(roll_history) do
+            if entry.seq > since then
+                table.insert(pending, entry.json)
+            end
+        end
+
+        if #pending > 0 then
+            local json = string.format('{"seq":%d,"roll":%s,"rolls":[%s]}', roll_seq, pending[#pending], table.concat(pending, ","))
+            return build_http_response("200 OK", "application/json; charset=utf-8", json)
+        end
+        local json = string.format('{"seq":%d,"roll":null,"rolls":[]}', roll_seq)
         return build_http_response("200 OK", "application/json; charset=utf-8", json)
     end
 
@@ -265,6 +295,11 @@ end
 
 local function try_process_client(client)
     local buf = client.buf
+    if #buf > MAX_REQUEST_BYTES then
+        send_all(client.sock, build_http_response("413 Payload Too Large", "application/json; charset=utf-8", '{"ok":false,"error":"payload_too_large"}'))
+        return true
+    end
+
     local header_end = buf:find("\r\n\r\n", 1, true)
     if not header_end then
         return false
@@ -273,6 +308,12 @@ local function try_process_client(client)
     local header_str = buf:sub(1, header_end - 1)
     local content_length = tonumber(header_str:match("[Cc]ontent%-[Ll]ength:%s*(%d+)")) or 0
     local body_start = header_end + 4
+
+    if content_length > MAX_REQUEST_BYTES or (body_start + content_length - 1) > MAX_REQUEST_BYTES then
+        send_all(client.sock, build_http_response("413 Payload Too Large", "application/json; charset=utf-8", '{"ok":false,"error":"payload_too_large"}'))
+        return true
+    end
+
     local current_body_len = #buf - body_start + 1
 
     if current_body_len < content_length then
@@ -318,6 +359,11 @@ local function poll_server()
             local n = ws2.recv(c.sock, recv_buf, 8192, 0)
             if n > 0 then
                 c.buf = c.buf .. ffi.string(recv_buf, n)
+                if #c.buf > MAX_REQUEST_BYTES then
+                    send_all(c.sock, build_http_response("413 Payload Too Large", "application/json; charset=utf-8", '{"ok":false,"error":"payload_too_large"}'))
+                    close_it = true
+                    break
+                end
                 if try_process_client(c) then
                     close_it = true
                     break
@@ -403,11 +449,24 @@ local function update_existing_browser_source(source_name, overlay_url, width, h
     return true
 end
 
+local DEFAULT_DICE_SOURCE_NAME = "Daggerheart - Dados 3D"
+local DEFAULT_PERSIST_CARD_SOURCE_NAME = "Daggerheart - Tarjeta Persistente"
+local DEFAULT_TEMP_CARD_SOURCE_NAME = "Daggerheart - Tarjeta Temporal"
+
+local function resolve_source_name(raw_name, fallback_name)
+    local trimmed = (raw_name or ""):match("^%s*(.-)%s*$")
+    if trimmed == "" then
+        return fallback_name
+    end
+    return trimmed
+end
+
 local function ensure_browser_source(source_name, overlay_url, width, height)
     if source_name == "" then return false end
 
     local current_scene_source = obs.obs_frontend_get_current_scene()
     if current_scene_source == nil then
+        obs.script_log(obs.LOG_WARNING, "[Daggerheart] No hay ninguna escena activa en OBS para añadir la fuente.")
         return false
     end
 
@@ -495,12 +554,12 @@ local function on_update_existing_clicked(props, prop)
 end
 
 local function on_test_roll_clicked(props, prop)
-    roll_seq = roll_seq + 1
-    latest_roll_json = string.format(
+    local test_json = string.format(
         '{"id":%d,"system":"daggerheart","isDuality":true,"rollType":"TRAIT","rollSource":"Agility","rollLabel":"Trait Roll","character":"Tegan Sapphire","title":"Agility - Trait Roll","outcome":"HOPE","outcomeLabel":"WITH HOPE","hopeValue":10,"fearValue":4,"modifier":2,"isCritical":false,"total":16,"dice":[{"type":"d12","role":"hope","value":10},{"type":"d12","role":"fear","value":4}]}',
         os.time() * 1000
     )
-    obs.script_log(obs.LOG_INFO, string.format("[Daggerheart] Tirada de prueba #%d enviada al overlay.", roll_seq))
+    local seq = record_roll(test_json)
+    obs.script_log(obs.LOG_INFO, string.format("[Daggerheart] Tirada de prueba #%d enviada al overlay.", seq))
     return false
 end
 
@@ -646,18 +705,20 @@ function script_defaults(settings)
     obs.obs_data_set_default_bool(settings, "auto_create", false)
 end
 
-function script_update(settings)
+local function apply_settings(settings)
+    if settings == nil then return end
+
     local new_port = obs.obs_data_get_int(settings, "port")
     if new_port < 1024 or new_port > 65535 then new_port = 19455 end
 
-    cfg_dice_source_name = obs.obs_data_get_string(settings, "dice_source_name")
+    cfg_dice_source_name = resolve_source_name(obs.obs_data_get_string(settings, "dice_source_name"), DEFAULT_DICE_SOURCE_NAME)
     cfg_dice_width = math.min(3840, math.max(300, obs.obs_data_get_int(settings, "dice_width")))
     cfg_dice_height = math.min(2160, math.max(300, obs.obs_data_get_int(settings, "dice_height")))
     cfg_dice_size = math.min(400, math.max(60, obs.obs_data_get_int(settings, "dice_size")))
     cfg_dice_duration = math.min(30000, math.max(1000, obs.obs_data_get_int(settings, "dice_duration")))
 
-    cfg_persist_card_source_name = obs.obs_data_get_string(settings, "persist_card_source_name")
-    cfg_temp_card_source_name = obs.obs_data_get_string(settings, "temp_card_source_name")
+    cfg_persist_card_source_name = resolve_source_name(obs.obs_data_get_string(settings, "persist_card_source_name"), DEFAULT_PERSIST_CARD_SOURCE_NAME)
+    cfg_temp_card_source_name = resolve_source_name(obs.obs_data_get_string(settings, "temp_card_source_name"), DEFAULT_TEMP_CARD_SOURCE_NAME)
     cfg_card_width = math.min(1920, math.max(240, obs.obs_data_get_int(settings, "card_width")))
     cfg_card_height = math.min(1080, math.max(120, obs.obs_data_get_int(settings, "card_height")))
     local raw_scale = obs.obs_data_get_double(settings, "card_scale")
@@ -673,11 +734,15 @@ function script_update(settings)
         cfg_port = new_port
         start_server(cfg_port)
     end
+end
 
+function script_update(settings)
+    apply_settings(settings)
     refresh_existing_sources(false)
 end
 
 function script_load(settings)
+    apply_settings(settings)
     obs.obs_frontend_add_event_callback(on_frontend_event)
     if not timer_active then
         obs.timer_add(poll_server, 50)

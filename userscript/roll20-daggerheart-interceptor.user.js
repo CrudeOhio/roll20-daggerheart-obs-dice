@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Roll20 and Demiplane Daggerheart 3D Dice Interceptor
 // @namespace    https://violentmonkey.github.io/
-// @version      1.1.0
+// @version      1.1.1
 // @description  3D Dice overlay interceptor for Roll20 and Demiplane Daggerheart rolls (OBS Lua HTTP Bridge)
 // @author       CrudeOhio
 // @match        https://app.roll20.net/editor/*
@@ -19,14 +19,18 @@
     // Evitar ejecución dentro de iframes (ej. ficha de Demiplane embebida)
     if (window.top !== window.self) return;
 
-    const OBS_ENDPOINT = 'http://127.0.0.1:19455/roll';
+    const OBS_BASE_URL = 'http://127.0.0.1:19455';
+    const OBS_ENDPOINT = `${OBS_BASE_URL}/roll`;
+    const OBS_HEALTH_URL = `${OBS_BASE_URL}/health`;
     const HYDRATION_QUIET_MS = 1200;
     const HYDRATION_MAX_WAIT_MS = 10000;
+    const MAX_PROCESSED_IDS = 500;
 
-    console.log('[Daggerheart 3D Interceptor] Script v1.1.0 inicializado.');
+    console.log('[Daggerheart 3D Interceptor] Script v1.1.1 inicializado.');
 
     const channel = new BroadcastChannel('daggerheart_obs_dice');
     const processedIds = new Set();
+    const processedIdQueue = [];
     let historyHydrated = false;
     let hydrationDebounceTimer = null;
     let hydrationMaxTimer = null;
@@ -73,6 +77,35 @@
         return `[${payload.rollType} / Estándar] ${payload.title}${rerollTag} | ${payload.character} | Dados: ${diceList}, Mod: ${modStr} => Total: ${payload.total}`;
     }
 
+    function handleHttpResponseStatus(status) {
+        if (status >= 200 && status < 300) {
+            setConnectionStatus('ok', `OBS conectado (HTTP ${status})`);
+        } else {
+            setConnectionStatus('error', `OBS respondió HTTP ${status}`);
+        }
+    }
+
+    /**
+     * Comprueba al iniciar si el servidor HTTP de OBS está escuchando para actualizar el LED.
+     */
+    function checkObsHealth() {
+        if (typeof GM_xmlhttpRequest === 'function') {
+            GM_xmlhttpRequest({
+                method: 'GET',
+                url: OBS_HEALTH_URL,
+                timeout: 2000,
+                onload: (res) => handleHttpResponseStatus(res.status),
+                onerror: () => setConnectionStatus('error', 'No se pudo conectar con OBS en ' + OBS_BASE_URL),
+                ontimeout: () => setConnectionStatus('error', 'Timeout conectando con OBS')
+            });
+            return;
+        }
+
+        fetch(OBS_HEALTH_URL, { cache: 'no-store' })
+            .then((res) => handleHttpResponseStatus(res.status))
+            .catch(() => setConnectionStatus('error', 'No se pudo conectar con OBS en ' + OBS_BASE_URL));
+    }
+
     /**
      * Envía la tirada al BroadcastChannel local y al servidor HTTP embebido en OBS Lua.
      */
@@ -94,13 +127,7 @@
                 },
                 data: body,
                 timeout: 3000,
-                onload: (res) => {
-                    if (res.status >= 200 && res.status < 300) {
-                        setConnectionStatus('ok', `OBS conectado (HTTP ${res.status})`);
-                    } else {
-                        setConnectionStatus('error', `OBS respondió HTTP ${res.status}`);
-                    }
-                },
+                onload: (res) => handleHttpResponseStatus(res.status),
                 onerror: () => {
                     setConnectionStatus('error', 'No se pudo conectar con OBS en ' + OBS_ENDPOINT);
                 },
@@ -116,13 +143,7 @@
             headers: { 'Content-Type': 'application/json' },
             body
         })
-            .then((res) => {
-                if (res.ok) {
-                    setConnectionStatus('ok', `OBS conectado (HTTP ${res.status})`);
-                } else {
-                    setConnectionStatus('error', `OBS respondió HTTP ${res.status}`);
-                }
-            })
+            .then((res) => handleHttpResponseStatus(res.status))
             .catch(() => {
                 setConnectionStatus('error', 'No se pudo conectar con OBS en ' + OBS_ENDPOINT);
             });
@@ -451,8 +472,12 @@
         }
         const dedupKey = messageEl.getAttribute?.('data-messageid') ||
             messageEl.getAttribute?.('data-advancedrollid');
-        if (dedupKey) {
+        if (dedupKey && !processedIds.has(dedupKey)) {
             processedIds.add(dedupKey);
+            processedIdQueue.push(dedupKey);
+            if (processedIdQueue.length > MAX_PROCESSED_IDS) {
+                processedIds.delete(processedIdQueue.shift());
+            }
         }
     }
 
@@ -645,12 +670,12 @@
     /**
      * Panel flotante minimalista integrado con la estética Light/Dark de Roll20 y arrastrable.
      */
-    function createTestWidget() {
-        if (document.getElementById('dh-dice-test-panel')) return;
+    function createObsStatusWidget() {
+        if (document.getElementById('dh-obs-widget')) return;
 
         const STORAGE_POS_KEY = 'dh_obs_widget_pos';
         const widget = document.createElement('div');
-        widget.id = 'dh-dice-test-panel';
+        widget.id = 'dh-obs-widget';
         widget.style.cssText = `
             position: fixed;
             bottom: 18px;
@@ -767,15 +792,17 @@
                 sendRollData(payload);
             }
         };
+
+        checkObsHealth();
     }
 
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', () => {
             initObserver();
-            createTestWidget();
+            createObsStatusWidget();
         });
     } else {
         initObserver();
-        createTestWidget();
+        createObsStatusWidget();
     }
 })();

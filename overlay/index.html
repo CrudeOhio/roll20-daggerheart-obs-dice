@@ -19,19 +19,19 @@
 
     <!-- Tarjeta estilo Roll20 / Demiplane Daggerheart -->
     <div id="ui-container" class="hidden">
-        <div id="character-badge" class="character-badge">Jugador</div>
+        <div id="character-badge" class="character-badge"></div>
 
-        <div id="outcome-card" class="outcome-card hope-theme">
+        <div id="outcome-card" class="outcome-card standard-theme">
             <div class="dh-card-top">
                 <div class="dh-card-titles">
-                    <div id="roll-source" class="dh-roll-source">KNOWLEDGE</div>
+                    <div id="roll-source" class="dh-roll-source"></div>
                     <div class="dh-roll-name-row">
-                        <div id="roll-name" class="dh-roll-name">TRAIT ROLL</div>
+                        <div id="roll-name" class="dh-roll-name"></div>
                         <span id="roll-reroll" class="dh-roll-reroll hidden">(REROLL)</span>
                     </div>
                 </div>
                 <div class="dh-total-box">
-                    <span id="total-val">11</span>
+                    <span id="total-val"></span>
                 </div>
             </div>
 
@@ -39,7 +39,7 @@
 
             <div class="dh-card-bottom">
                 <div id="dice-breakdown" class="dice-breakdown"></div>
-                <div id="outcome-pill" class="dh-outcome-pill">CON ESPERANZA</div>
+                <div id="outcome-pill" class="dh-outcome-pill hidden"></div>
             </div>
         </div>
     </div>
@@ -56,6 +56,7 @@
         <button onclick="clearDice()">🧹 Limpiar Dados</button>
     </div>
 
+    <script src="roll-card.js"></script>
     <script src="app.js"></script>
 </body>
 </html>
