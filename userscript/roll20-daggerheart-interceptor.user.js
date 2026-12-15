@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         Roll20 and Demiplane Daggerheart 3D Dice Interceptor
 // @namespace    https://violentmonkey.github.io/
-// @version      1.0.0
+// @version      1.1.0
 // @description  3D Dice overlay interceptor for Roll20 and Demiplane Daggerheart rolls (OBS Lua HTTP Bridge)
-// @author       Antigravity
+// @author       CrudeOhio
 // @match        https://app.roll20.net/editor/*
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=roll20.net
 // @updateURL    https://raw.githubusercontent.com/CrudeOhio/roll20-daggerheart-obs-dice/main/userscript/roll20-daggerheart-interceptor.user.js
@@ -23,7 +23,7 @@
     const HYDRATION_QUIET_MS = 1200;
     const HYDRATION_MAX_WAIT_MS = 10000;
 
-    console.log('[Daggerheart 3D Interceptor] Script v1.0.0 inicializado.');
+    console.log('[Daggerheart 3D Interceptor] Script v1.1.0 inicializado.');
 
     const channel = new BroadcastChannel('daggerheart_obs_dice');
     const processedIds = new Set();
@@ -59,17 +59,18 @@
     function describeRollPayload(payload) {
         const mod = typeof payload.modifier === 'number' ? payload.modifier : 0;
         const modStr = mod >= 0 ? `+${mod}` : `${mod}`;
+        const rerollTag = payload.isReroll ? ' (REROLL)' : '';
 
         if (payload.isDuality) {
             const extraDice = (payload.dice || []).filter((d) => d.role !== 'hope' && d.role !== 'fear');
             const extraPart = extraDice.length > 0
                 ? ', ' + extraDice.map((d) => `${d.role}(${d.type}): ${d.value}`).join(', ')
                 : '';
-            return `[${payload.rollType} / Dualidad] ${payload.title} | ${payload.character} | Hope: ${payload.hopeValue}, Fear: ${payload.fearValue}${extraPart}, Mod: ${modStr} => Total: ${payload.total} (${payload.outcome})`;
+            return `[${payload.rollType} / Dualidad] ${payload.title}${rerollTag} | ${payload.character} | Hope: ${payload.hopeValue}, Fear: ${payload.fearValue}${extraPart}, Mod: ${modStr} => Total: ${payload.total} (${payload.outcome})`;
         }
 
         const diceList = (payload.dice || []).map((d) => `${d.type}: ${d.value}`).join(', ');
-        return `[${payload.rollType} / Estándar] ${payload.title} | ${payload.character} | Dados: ${diceList}, Mod: ${modStr} => Total: ${payload.total}`;
+        return `[${payload.rollType} / Estándar] ${payload.title}${rerollTag} | ${payload.character} | Dados: ${diceList}, Mod: ${modStr} => Total: ${payload.total}`;
     }
 
     /**
@@ -205,20 +206,21 @@
         modifier = 0,
         explicitTotal = null,
         explicitOutcome = null,
+        isReroll = false,
         messageId = null
     }) {
         const isCritical = explicitOutcome === 'CRITICAL' || hopeVal === fearVal;
         const isHopeOutcome = explicitOutcome === 'HOPE' || (!isCritical && hopeVal > fearVal);
 
         let outcome = 'FEAR';
-        let outcomeLabel = 'ÉXITO CON MIEDO';
+        let outcomeLabel = 'WITH FEAR';
 
         if (isCritical) {
             outcome = 'CRITICAL';
-            outcomeLabel = '¡ÉXITO CRÍTICO!';
+            outcomeLabel = 'CRITICAL SUCCESS';
         } else if (isHopeOutcome) {
             outcome = 'HOPE';
-            outcomeLabel = 'ÉXITO CON ESPERANZA';
+            outcomeLabel = 'WITH HOPE';
         }
 
         const dice = [
@@ -251,6 +253,7 @@
             fearValue: fearVal,
             modifier,
             isCritical,
+            isReroll: Boolean(isReroll),
             total: finalTotal,
             dice
         };
@@ -268,17 +271,12 @@
         dice = [],
         modifier = 0,
         explicitTotal = null,
+        isReroll = false,
         messageId = null
     }) {
         const diceSum = dice.reduce((sum, d) => sum + d.value, 0);
         const finalTotal = explicitTotal !== null && !Number.isNaN(explicitTotal) ? explicitTotal : diceSum + modifier;
         const resolvedTitle = title || [rollSource, rollLabel].filter(Boolean).join(' - ') || 'Tirada Estándar';
-
-        const outcomeLabelMap = {
-            DAMAGE: 'TIRADA DE DAÑO',
-            RALLY: 'DADO DE RALLY',
-            FEATURE: 'TIRADA DE RASGO'
-        };
 
         return {
             id: Date.now(),
@@ -292,11 +290,12 @@
             character: character || 'Jugador',
             title: resolvedTitle,
             outcome: rollType,
-            outcomeLabel: outcomeLabelMap[rollType] || resolvedTitle.toUpperCase(),
+            outcomeLabel: '',
             hopeValue: null,
             fearValue: null,
             modifier,
             isCritical: false,
+            isReroll: Boolean(isReroll),
             total: finalTotal,
             dice
         };
@@ -323,6 +322,15 @@
         // Título y clasificación semántica
         const rollSource = card.querySelector('.dice-history-item-name--source')?.textContent?.trim() || '';
         const rollLabel = card.querySelector('.dice-history-item-name')?.textContent?.trim() || '';
+        const innerNameContainer = card.querySelector('.dice-history-item-name-container--inner');
+        const isReroll = innerNameContainer
+            ? Array.from(innerNameContainer.children).some((child) => {
+                if (child.querySelector('.dice-history-item-name') || child.classList.contains('dice-history-item-name')) {
+                    return false;
+                }
+                return /\breroll\b/i.test(child.textContent || '');
+            })
+            : false;
         const title = [rollSource, rollLabel].filter(Boolean).join(' - ') || 'Tirada Daggerheart';
 
         const isDamage = Boolean(card.querySelector('.dice-history-container--damage')) ||
@@ -406,6 +414,7 @@
                 modifier,
                 explicitTotal,
                 explicitOutcome,
+                isReroll,
                 messageId
             });
         }
@@ -421,6 +430,7 @@
                 dice: allDice,
                 modifier,
                 explicitTotal,
+                isReroll,
                 messageId
             });
         }

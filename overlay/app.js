@@ -12,9 +12,17 @@ let bannerTimer = null;
 let lastFrameTime = 0;
 
 let viewMode = 'both'; // 'dice' | 'card' | 'both'
+let persistCard = false;
+let cardScale = 1;
 let cardDelayMs = 2000;
+let queueDelayMs = 2500;
 let durationMs = 9000;
 let diceSizePx = 180; // Tamaño constante del dado en píxeles (diámetro = 2.4 unidades)
+
+const cardQueue = [];
+let cardQueueTimer = null;
+let swapTimer = null;
+let lastCardShownAt = 0;
 
 // Cachés para reutilizar geometrías, colisionadores y materiales entre tiradas
 const geometryCache = new Map();
@@ -39,9 +47,26 @@ function init() {
     viewMode = (rawMode === 'dice' || rawMode === 'card') ? rawMode : 'both';
     document.body.classList.add(`mode-${viewMode}`);
 
+    persistCard = (viewMode === 'card') && (params.get('persist') === '1');
+    if (persistCard) {
+        document.body.classList.add('persist-card');
+    }
+
+    if (params.has('scale')) {
+        const parsedScale = parseFloat(params.get('scale'));
+        if (!Number.isNaN(parsedScale)) {
+            cardScale = Math.min(2.0, Math.max(0.5, parsedScale));
+        }
+    }
+    document.documentElement.style.setProperty('--card-scale', String(cardScale));
+
     if (params.has('delay')) {
         const parsedDelay = parseInt(params.get('delay'), 10);
         if (!Number.isNaN(parsedDelay)) cardDelayMs = Math.max(0, parsedDelay);
+    }
+    if (params.has('queueDelay')) {
+        const parsedQueueDelay = parseInt(params.get('queueDelay'), 10);
+        if (!Number.isNaN(parsedQueueDelay)) queueDelayMs = Math.min(15000, Math.max(0, parsedQueueDelay));
     }
     if (params.has('duration')) {
         const parsedDuration = parseInt(params.get('duration'), 10);
@@ -745,7 +770,7 @@ function preSimulateAndBuildDice(diceToRoll) {
 /**
  * Limpia los dados y oculta el banner actual.
  */
-function clearDice() {
+function clearDice(preserveCard = false) {
     if (scene && world) {
         diceEntities.forEach(({ mesh, body }) => {
             scene.remove(mesh);
@@ -754,7 +779,18 @@ function clearDice() {
     }
     diceEntities = [];
 
-    document.getElementById('ui-container')?.classList.add('hidden');
+    if (!preserveCard) {
+        document.getElementById('ui-container')?.classList.add('hidden');
+        cardQueue.length = 0;
+        if (cardQueueTimer) {
+            clearTimeout(cardQueueTimer);
+            cardQueueTimer = null;
+        }
+        if (swapTimer) {
+            clearTimeout(swapTimer);
+            swapTimer = null;
+        }
+    }
 
     if (bannerTimer) {
         clearTimeout(bannerTimer);
@@ -767,13 +803,103 @@ function clearDice() {
 }
 
 /**
+ * Muestra o reemplaza la tarjeta en modo 'card' con animación suave cuando ya había una visible.
+ */
+function displayCardWithTransition(payload, skipAnimation = false) {
+    const uiContainer = document.getElementById('ui-container');
+    if (!uiContainer) return;
+
+    if (swapTimer) {
+        clearTimeout(swapTimer);
+        swapTimer = null;
+    }
+    if (currentRollTimer) {
+        clearTimeout(currentRollTimer);
+        currentRollTimer = null;
+    }
+
+    const isCurrentlyVisible = !uiContainer.classList.contains('hidden');
+
+    if (isCurrentlyVisible && !skipAnimation) {
+        uiContainer.classList.remove('card-swap-in');
+        uiContainer.classList.add('card-swap-out');
+
+        swapTimer = setTimeout(() => {
+            swapTimer = null;
+            showOutcomeBanner(payload);
+            uiContainer.classList.remove('card-swap-out');
+            void uiContainer.offsetWidth;
+            uiContainer.classList.add('card-swap-in');
+            lastCardShownAt = performance.now();
+        }, 180);
+    } else {
+        uiContainer.classList.remove('card-swap-out', 'card-swap-in');
+        showOutcomeBanner(payload);
+        lastCardShownAt = performance.now();
+    }
+}
+
+function scheduleCardQueuePump() {
+    if (cardQueueTimer !== null || cardQueue.length === 0) return;
+
+    const uiContainer = document.getElementById('ui-container');
+    const isVisible = uiContainer && !uiContainer.classList.contains('hidden');
+
+    let waitMs = cardDelayMs;
+    if (isVisible) {
+        const elapsed = performance.now() - lastCardShownAt;
+        if (queueDelayMs > 0 && elapsed < queueDelayMs) {
+            waitMs = queueDelayMs - elapsed;
+        }
+    }
+
+    cardQueueTimer = setTimeout(() => {
+        cardQueueTimer = null;
+        if (cardQueue.length === 0) return;
+
+        const nextPayload = cardQueue.shift();
+        displayCardWithTransition(nextPayload, false);
+
+        if (cardQueue.length > 0) {
+            scheduleCardQueuePump();
+        } else if (!persistCard) {
+            currentRollTimer = setTimeout(() => {
+                clearDice(false);
+            }, durationMs);
+        }
+    }, waitMs);
+}
+
+function enqueueCardRoll(payload) {
+    cardQueue.push(payload);
+    if (currentRollTimer) {
+        clearTimeout(currentRollTimer);
+        currentRollTimer = null;
+    }
+    scheduleCardQueuePump();
+}
+
+/**
  * Lanza físicamente los dados y programa el banner de resultado según el modo activo.
  */
-function renderRollPayload(payload) {
-    clearDice();
-    console.log(`[OBS 3D Dice] Renderizando tirada (modo=${viewMode}):`, payload);
+function renderRollPayload(payload, options = {}) {
+    const immediate = Boolean(options.immediate);
+    const isPersistentCard = (viewMode === 'card' && persistCard);
 
-    if (viewMode !== 'card' && scene && world) {
+    if (viewMode === 'card') {
+        console.log(`[OBS 3D Dice] Encolando tarjeta (persist=${isPersistentCard}, immediate=${immediate}):`, payload);
+        if (immediate) {
+            displayCardWithTransition(payload, true);
+        } else {
+            enqueueCardRoll(payload);
+        }
+        return;
+    }
+
+    clearDice(isPersistentCard);
+    console.log(`[OBS 3D Dice] Renderizando tirada (modo=${viewMode}, persist=${isPersistentCard}):`, payload);
+
+    if (scene && world) {
         const diceToRoll = payload.dice || [];
         if (diceToRoll.length > 0) {
             const built = preSimulateAndBuildDice(diceToRoll);
@@ -786,17 +912,18 @@ function renderRollPayload(payload) {
     }
 
     if (viewMode !== 'dice') {
-        if (cardDelayMs === 0) {
+        const effectiveDelay = immediate ? 0 : cardDelayMs;
+        if (effectiveDelay === 0) {
             showOutcomeBanner(payload);
         } else {
             bannerTimer = setTimeout(() => {
                 showOutcomeBanner(payload);
-            }, cardDelayMs);
+            }, effectiveDelay);
         }
     }
 
     currentRollTimer = setTimeout(() => {
-        clearDice();
+        clearDice(false);
     }, durationMs);
 }
 
@@ -857,6 +984,7 @@ function showOutcomeBanner(payload) {
     const outcomeCard = document.getElementById('outcome-card');
     const sourceEl = document.getElementById('roll-source');
     const nameEl = document.getElementById('roll-name');
+    const rerollEl = document.getElementById('roll-reroll');
     const outcomePill = document.getElementById('outcome-pill');
     const charBadge = document.getElementById('character-badge');
     const breakdownEl = document.getElementById('dice-breakdown');
@@ -866,7 +994,18 @@ function showOutcomeBanner(payload) {
     sourceEl.innerText = payload.rollSource || payload.rollType || 'DAGGERHEART';
     nameEl.innerText = payload.rollLabel || payload.title || 'TIRADA';
     totalValEl.innerText = payload.total ?? '-';
-    outcomePill.innerText = payload.outcomeLabel || payload.outcome || 'TIRADA';
+
+    const isReroll = payload.isReroll === true
+        || /\breroll\b/i.test(payload.rollLabel || '')
+        || /\breroll\b/i.test(payload.title || '');
+    if (rerollEl) {
+        rerollEl.classList.toggle('hidden', !isReroll);
+    }
+
+    const isDuality = payload.isDuality === true
+        || payload.outcome === 'HOPE'
+        || payload.outcome === 'FEAR'
+        || payload.outcome === 'CRITICAL';
 
     breakdownEl.innerHTML = '';
     const diceList = payload.dice || [];
@@ -882,18 +1021,29 @@ function showOutcomeBanner(payload) {
     }
 
     outcomeCard.className = 'outcome-card';
-    if (payload.outcome === 'CRITICAL') {
-        outcomeCard.classList.add('critical-theme');
-    } else if (payload.outcome === 'HOPE') {
-        outcomeCard.classList.add('hope-theme');
-    } else if (payload.outcome === 'FEAR') {
-        outcomeCard.classList.add('fear-theme');
-    } else if (payload.rollType === 'DAMAGE' || payload.outcome === 'DAMAGE') {
-        outcomeCard.classList.add('damage-theme');
-    } else if (payload.rollType === 'RALLY' || payload.outcome === 'RALLY') {
-        outcomeCard.classList.add('rally-theme');
+    if (isDuality) {
+        outcomeCard.classList.add('has-outcome-tab');
+        if (payload.outcome === 'CRITICAL') {
+            outcomeCard.classList.add('critical-theme');
+            outcomePill.innerText = 'CRITICAL SUCCESS';
+        } else if (payload.outcome === 'HOPE') {
+            outcomeCard.classList.add('hope-theme');
+            outcomePill.innerText = 'WITH HOPE';
+        } else {
+            outcomeCard.classList.add('fear-theme');
+            outcomePill.innerText = 'WITH FEAR';
+        }
+        outcomePill.classList.remove('hidden');
     } else {
-        outcomeCard.classList.add('standard-theme');
+        outcomePill.innerText = '';
+        outcomePill.classList.add('hidden');
+        if (payload.rollType === 'DAMAGE' || payload.outcome === 'DAMAGE') {
+            outcomeCard.classList.add('damage-theme');
+        } else if (payload.rollType === 'RALLY' || payload.outcome === 'RALLY') {
+            outcomeCard.classList.add('rally-theme');
+        } else {
+            outcomeCard.classList.add('standard-theme');
+        }
     }
 
     uiContainer.classList.remove('hidden');
@@ -928,6 +1078,9 @@ function setupCommunicationListeners() {
             if (typeof data.seq === 'number') {
                 if (lastSeq === null) {
                     lastSeq = data.seq;
+                    if (viewMode === 'card' && persistCard && data.roll) {
+                        renderRollPayload(data.roll, { immediate: true });
+                    }
                 } else if (data.seq > lastSeq) {
                     lastSeq = data.seq;
                     if (data.roll) {
@@ -1015,7 +1168,7 @@ function testRoll(type = 'HOPE') {
             rollLabel: 'Trait Roll',
             character: 'Aria la Esperanza',
             outcome: 'HOPE',
-            outcomeLabel: 'ÉXITO CON ESPERANZA',
+            outcomeLabel: 'WITH HOPE',
             hopeValue: h,
             fearValue: f,
             modifier: 2,
@@ -1035,7 +1188,7 @@ function testRoll(type = 'HOPE') {
             rollLabel: 'Attack Roll',
             character: 'Kael el Temido',
             outcome: 'FEAR',
-            outcomeLabel: 'ÉXITO CON MIEDO',
+            outcomeLabel: 'WITH FEAR',
             hopeValue: h,
             fearValue: f,
             modifier: 2,
@@ -1055,7 +1208,7 @@ function testRoll(type = 'HOPE') {
             rollLabel: 'Spellcast Roll',
             character: 'Baelor el Radiante',
             outcome: 'CRITICAL',
-            outcomeLabel: '¡ÉXITO CRÍTICO!',
+            outcomeLabel: 'CRITICAL SUCCESS',
             hopeValue: val,
             fearValue: val,
             modifier: 2,
@@ -1074,7 +1227,7 @@ function testRoll(type = 'HOPE') {
             rollLabel: 'Damage Roll',
             character: 'Tegan Sapphire',
             outcome: 'DAMAGE',
-            outcomeLabel: 'TIRADA DE DAÑO',
+            outcomeLabel: '',
             hopeValue: null,
             fearValue: null,
             modifier: 0,
@@ -1092,7 +1245,7 @@ function testRoll(type = 'HOPE') {
             rollLabel: 'Feature Roll',
             character: 'Tegan Sapphire',
             outcome: 'FEATURE',
-            outcomeLabel: 'TIRADA DE RASGO',
+            outcomeLabel: '',
             hopeValue: null,
             fearValue: null,
             modifier: 0,
@@ -1110,7 +1263,7 @@ function testRoll(type = 'HOPE') {
             rollLabel: 'Rally Die',
             character: 'Tegan Sapphire',
             outcome: 'RALLY',
-            outcomeLabel: 'DADO DE RALLY',
+            outcomeLabel: '',
             hopeValue: null,
             fearValue: null,
             modifier: 0,

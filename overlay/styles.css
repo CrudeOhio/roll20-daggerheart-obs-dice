@@ -1,3 +1,7 @@
+:root {
+    --card-scale: 1;
+}
+
 /* Reset y fondo 100% transparente para OBS Browser Source */
 * {
     box-sizing: border-box;
@@ -54,42 +58,79 @@ body.mode-dice #ui-container {
 body.mode-card #ui-container {
     top: 50%;
     bottom: auto;
-    left: 50%;
-    transform: translate(-50%, -50%);
+    left: 0;
+    right: 0;
+    width: 100%;
+    padding: calc(10px * var(--card-scale));
+    transform: translateY(-50%);
+    align-items: stretch;
 }
 
 body.mode-card #ui-container.hidden {
     opacity: 0;
-    transform: translate(-50%, -40%) scale(0.95);
+    transform: translateY(calc(-50% + 14px)) scale(0.96);
+}
+
+body.mode-card #ui-container.card-swap-out {
+    opacity: 0;
+    transform: translateY(calc(-50% - 10px)) scale(0.96);
+    transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+body.mode-card #ui-container.card-swap-in {
+    animation: cardSwapIn 0.28s cubic-bezier(0.175, 0.885, 0.32, 1.15);
+}
+
+@keyframes cardSwapIn {
+    0% {
+        opacity: 0;
+        transform: translateY(calc(-50% + 12px)) scale(0.97);
+    }
+    100% {
+        opacity: 1;
+        transform: translateY(-50%) scale(1);
+    }
 }
 
 /* Badge del Personaje */
 .character-badge {
+    align-self: flex-start;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     background: rgba(10, 15, 33, 0.92);
     border: 1px solid rgba(255, 255, 255, 0.22);
     color: #f1f5f9;
     font-weight: 800;
-    font-size: 13px;
+    font-size: calc(clamp(10px, 2.8vw, 13px) * var(--card-scale));
     letter-spacing: 0.6px;
-    padding: 4px 14px;
+    padding: calc(3px * var(--card-scale)) calc(12px * var(--card-scale));
     border-radius: 999px;
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.55);
 }
 
 /* --- TARJETA AUTÉNTICA ROLL20 / DEMIPLANE DAGGERHEART --- */
 .outcome-card {
+    position: relative;
+    overflow: hidden;
     --card-accent: rgb(243, 194, 103);
     --source-color: rgb(243, 194, 103);
-    width: 440px;
-    max-width: calc(100vw - 40px);
-    padding: 14px 18px 14px 18px;
-    border-radius: 10px;
+    width: min(440px, calc(100vw - 32px));
+    max-width: 100%;
+    padding: calc(clamp(10px, 3vw, 14px) * var(--card-scale)) calc(clamp(12px, 3.8vw, 18px) * var(--card-scale));
+    border-radius: calc(10px * var(--card-scale));
     border: 1.5px solid var(--card-accent);
     background: linear-gradient(180deg, rgb(10, 15, 33) 0%, rgb(227, 140, 62) 100%);
     box-shadow: 0 12px 34px rgba(0, 0, 0, 0.7);
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: calc(clamp(6px, 2vw, 10px) * var(--card-scale));
+}
+
+body.mode-card .outcome-card {
+    width: 100%;
+    max-width: 100%;
 }
 
 /* Temas exactos extraídos de Roll20 */
@@ -132,7 +173,7 @@ body.mode-card #ui-container.hidden {
 
 @keyframes critPulse {
     0% { transform: scale(1); }
-    100% { transform: scale(1.025); }
+    100% { transform: scale(1.01); }
 }
 
 /* Cabecera superior: Rasgo/Origen + Tipo a la izquierda, Total en caja negra a la derecha */
@@ -140,7 +181,7 @@ body.mode-card #ui-container.hidden {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
+    gap: calc(clamp(8px, 3vw, 16px) * var(--card-scale));
 }
 
 .dh-card-titles {
@@ -148,41 +189,70 @@ body.mode-card #ui-container.hidden {
     flex-direction: column;
     gap: 2px;
     min-width: 0;
+    flex: 1;
 }
 
 .dh-roll-source {
     font-family: 'Yrsa', Georgia, serif;
-    font-size: 16px;
+    font-size: calc(clamp(12px, 3.4vw, 16px) * var(--card-scale));
     font-weight: 700;
     letter-spacing: 1px;
     text-transform: uppercase;
     color: var(--source-color);
     line-height: 1.1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.dh-roll-name-row {
+    display: flex;
+    align-items: baseline;
+    gap: calc(8px * var(--card-scale));
+    min-width: 0;
 }
 
 .dh-roll-name {
     font-family: 'Plus Jakarta Sans', sans-serif;
-    font-size: 21px;
+    font-size: calc(clamp(15px, 4.4vw, 21px) * var(--card-scale));
     font-weight: 900;
     letter-spacing: 0.6px;
     text-transform: uppercase;
     color: #ffffff;
     line-height: 1.15;
     text-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.dh-roll-reroll {
+    font-family: 'Yrsa', Georgia, serif;
+    font-size: calc(clamp(12px, 3.4vw, 16px) * var(--card-scale));
+    font-weight: 700;
+    letter-spacing: 0.6px;
+    text-transform: uppercase;
+    color: rgba(255, 255, 255, 0.9);
+    line-height: 1.1;
+    flex-shrink: 0;
+}
+
+.dh-roll-reroll.hidden {
+    display: none !important;
 }
 
 .dh-total-box {
-    min-width: 56px;
-    height: 46px;
-    padding: 0 12px;
+    min-width: calc(clamp(42px, 11vw, 56px) * var(--card-scale));
+    height: calc(clamp(36px, 9vw, 46px) * var(--card-scale));
+    padding: 0 calc(clamp(8px, 2.5vw, 12px) * var(--card-scale));
     background: #000000;
     border: 2px solid var(--card-accent);
-    border-radius: 10px;
+    border-radius: calc(10px * var(--card-scale));
     display: flex;
     align-items: center;
     justify-content: center;
     color: #ffffff;
-    font-size: 24px;
+    font-size: calc(clamp(18px, 4.8vw, 24px) * var(--card-scale));
     font-weight: 900;
     flex-shrink: 0;
 }
@@ -199,20 +269,26 @@ body.mode-card #ui-container.hidden {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: calc(clamp(6px, 2.2vw, 12px) * var(--card-scale));
+    flex-wrap: wrap;
+}
+
+.outcome-card.has-outcome-tab .dh-card-bottom {
+    padding-right: calc(clamp(115px, 32vw, 165px) * var(--card-scale));
 }
 
 .dice-breakdown {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: calc(clamp(6px, 2vw, 10px) * var(--card-scale));
     flex-wrap: wrap;
+    min-width: 0;
 }
 
 .dh-die-icon {
     position: relative;
-    width: 42px;
-    height: 42px;
+    width: calc(clamp(30px, 8.5vw, 42px) * var(--card-scale));
+    height: calc(clamp(30px, 8.5vw, 42px) * var(--card-scale));
     display: flex;
     align-items: center;
     justify-content: center;
@@ -232,7 +308,7 @@ body.mode-card #ui-container.hidden {
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 16px;
+    font-size: calc(clamp(12px, 3.4vw, 16px) * var(--card-scale));
     font-weight: 900;
     line-height: 1;
 }
@@ -248,7 +324,7 @@ body.mode-card #ui-container.hidden {
 }
 
 .dh-mod-text {
-    font-size: 20px;
+    font-size: calc(clamp(15px, 4vw, 20px) * var(--card-scale));
     font-weight: 900;
     color: #ffffff;
     text-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
@@ -256,16 +332,26 @@ body.mode-card #ui-container.hidden {
 }
 
 .dh-outcome-pill {
-    font-size: 11px;
-    font-weight: 800;
-    letter-spacing: 0.9px;
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    font-size: calc(clamp(10px, 2.8vw, 13px) * var(--card-scale));
+    font-weight: 900;
+    letter-spacing: 0.6px;
     text-transform: uppercase;
     color: #ffffff;
-    background: rgba(0, 0, 0, 0.42);
-    border: 1px solid rgba(255, 255, 255, 0.25);
-    padding: 5px 10px;
-    border-radius: 999px;
+    background: #0a0f21;
+    border: none;
+    border-top-left-radius: calc(10px * var(--card-scale));
+    padding: calc(6px * var(--card-scale)) calc(14px * var(--card-scale));
     white-space: nowrap;
+    max-width: 65%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.dh-outcome-pill.hidden {
+    display: none !important;
 }
 
 /* Panel de Controles de Prueba */
