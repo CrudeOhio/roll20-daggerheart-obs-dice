@@ -55,12 +55,21 @@ local INVALID_SOCKET = ffi.cast("SOCKET", -1)
 -- Configuración y estado del servidor
 local cfg_port = 19455
 local cfg_dice_source_name = "Daggerheart - Dados 3D"
-local cfg_card_source_name = "Daggerheart - Tarjeta Tirada"
 local cfg_dice_width = 1920
 local cfg_dice_height = 1080
 local cfg_dice_size = 180
+local cfg_dice_duration = 9000
+
+local cfg_persist_card_source_name = "Daggerheart - Tarjeta Persistente"
+local cfg_temp_card_source_name = "Daggerheart - Tarjeta Temporal"
+local cfg_card_width = 460
+local cfg_card_height = 180
+local cfg_card_scale = 1.0
 local cfg_card_delay = 2000
-local cfg_auto_create = true
+local cfg_card_queue_delay = 2500
+local cfg_card_duration = 9000
+
+local cfg_auto_create = false
 
 local wsa_initialized = false
 local server_socket = nil
@@ -338,31 +347,64 @@ local function poll_server()
 end
 
 -- ---------------------------------------------------------------------------
--- Gestión automática de la Fuente de Navegador en OBS
+-- Gestión de Fuentes de Navegador en OBS
 -- ---------------------------------------------------------------------------
 
-local function ensure_browser_source(source_name, overlay_url, width, height)
+local function format_scale_param(val)
+    return (string.format("%.2f", val):gsub(",", "."))
+end
+
+local function build_dice_url()
+    return string.format(
+        "http://127.0.0.1:%d/?obs=1&mode=dice&size=%d&duration=%d",
+        cfg_port, cfg_dice_size, cfg_dice_duration
+    )
+end
+
+local function build_persist_card_url()
+    return string.format(
+        "http://127.0.0.1:%d/?obs=1&mode=card&persist=1&delay=%d&queueDelay=%d&scale=%s",
+        cfg_port, cfg_card_delay, cfg_card_queue_delay, format_scale_param(cfg_card_scale)
+    )
+end
+
+local function build_temp_card_url()
+    return string.format(
+        "http://127.0.0.1:%d/?obs=1&mode=card&persist=0&delay=%d&queueDelay=%d&duration=%d&scale=%s",
+        cfg_port, cfg_card_delay, cfg_card_queue_delay, cfg_card_duration, format_scale_param(cfg_card_scale)
+    )
+end
+
+local function update_existing_browser_source(source_name, overlay_url, width, height)
     if source_name == "" then return false end
 
     local existing = obs.obs_get_source_by_name(source_name)
-
-    if existing ~= nil then
-        local settings = obs.obs_source_get_settings(existing)
-        local current_url = obs.obs_data_get_string(settings, "url")
-        local current_w = obs.obs_data_get_int(settings, "width")
-        local current_h = obs.obs_data_get_int(settings, "height")
-        if current_url ~= overlay_url or current_w ~= width or current_h ~= height then
-            obs.obs_data_set_string(settings, "url", overlay_url)
-            obs.obs_data_set_bool(settings, "is_local_file", false)
-            obs.obs_data_set_int(settings, "width", width)
-            obs.obs_data_set_int(settings, "height", height)
-            obs.obs_source_update(existing, settings)
-            obs.script_log(obs.LOG_INFO, string.format("[Daggerheart] Fuente '%s' actualizada: %s", source_name, overlay_url))
-        end
-        obs.obs_data_release(settings)
-        obs.obs_source_release(existing)
-        return true
+    if existing == nil then
+        return false
     end
+
+    local settings = obs.obs_source_get_settings(existing)
+    local current_url = obs.obs_data_get_string(settings, "url")
+    local current_local = obs.obs_data_get_bool(settings, "is_local_file")
+    local current_w = obs.obs_data_get_int(settings, "width")
+    local current_h = obs.obs_data_get_int(settings, "height")
+
+    if current_url ~= overlay_url or current_local ~= false or current_w ~= width or current_h ~= height then
+        obs.obs_data_set_string(settings, "url", overlay_url)
+        obs.obs_data_set_bool(settings, "is_local_file", false)
+        obs.obs_data_set_int(settings, "width", width)
+        obs.obs_data_set_int(settings, "height", height)
+        obs.obs_source_update(existing, settings)
+        obs.script_log(obs.LOG_INFO, string.format("[Daggerheart] Fuente '%s' actualizada: %s (%dx%d)", source_name, overlay_url, width, height))
+    end
+
+    obs.obs_data_release(settings)
+    obs.obs_source_release(existing)
+    return true
+end
+
+local function ensure_browser_source(source_name, overlay_url, width, height)
+    if source_name == "" then return false end
 
     local current_scene_source = obs.obs_frontend_get_current_scene()
     if current_scene_source == nil then
@@ -370,6 +412,24 @@ local function ensure_browser_source(source_name, overlay_url, width, height)
     end
 
     local scene = obs.obs_scene_from_source(current_scene_source)
+    local existing = obs.obs_get_source_by_name(source_name)
+
+    if existing ~= nil then
+        update_existing_browser_source(source_name, overlay_url, width, height)
+        if scene ~= nil then
+            local item = obs.obs_scene_find_source(scene, source_name)
+            if item == nil then
+                obs.obs_scene_add(scene, existing)
+                obs.script_log(obs.LOG_INFO, string.format("[Daggerheart] Fuente existente '%s' añadida a la escena actual.", source_name))
+            else
+                obs.script_log(obs.LOG_INFO, string.format("[Daggerheart] La fuente '%s' ya existe en la escena actual.", source_name))
+            end
+        end
+        obs.obs_source_release(existing)
+        obs.obs_source_release(current_scene_source)
+        return true
+    end
+
     if scene ~= nil then
         local settings = obs.obs_data_create()
         obs.obs_data_set_bool(settings, "is_local_file", false)
@@ -392,53 +452,52 @@ local function ensure_browser_source(source_name, overlay_url, width, height)
     return true
 end
 
+local function refresh_existing_sources(log_summary)
+    local updated = 0
+    if update_existing_browser_source(cfg_dice_source_name, build_dice_url(), cfg_dice_width, cfg_dice_height) then
+        updated = updated + 1
+    end
+    if update_existing_browser_source(cfg_persist_card_source_name, build_persist_card_url(), cfg_card_width, cfg_card_height) then
+        updated = updated + 1
+    end
+    if update_existing_browser_source(cfg_temp_card_source_name, build_temp_card_url(), cfg_card_width, cfg_card_height) then
+        updated = updated + 1
+    end
+    if log_summary then
+        obs.script_log(obs.LOG_INFO, string.format("[Daggerheart] Fuentes existentes comprobadas/actualizadas: %d.", updated))
+    end
+end
+
 local function ensure_all_sources()
-    local dice_url = string.format("http://127.0.0.1:%d/?obs=1&mode=dice&size=%d", cfg_port, cfg_dice_size)
-    local card_url = string.format("http://127.0.0.1:%d/?obs=1&mode=card&delay=%d", cfg_port, cfg_card_delay)
-    ensure_browser_source(cfg_dice_source_name, dice_url, cfg_dice_width, cfg_dice_height)
-    ensure_browser_source(cfg_card_source_name, card_url, 520, 220)
+    ensure_browser_source(cfg_dice_source_name, build_dice_url(), cfg_dice_width, cfg_dice_height)
+    ensure_browser_source(cfg_persist_card_source_name, build_persist_card_url(), cfg_card_width, cfg_card_height)
+    ensure_browser_source(cfg_temp_card_source_name, build_temp_card_url(), cfg_card_width, cfg_card_height)
 end
 
-local function refresh_existing_source_urls()
-    local dice_url = string.format("http://127.0.0.1:%d/?obs=1&mode=dice&size=%d", cfg_port, cfg_dice_size)
-    local card_url = string.format("http://127.0.0.1:%d/?obs=1&mode=card&delay=%d", cfg_port, cfg_card_delay)
-
-    local dice_src = cfg_dice_source_name ~= "" and obs.obs_get_source_by_name(cfg_dice_source_name) or nil
-    if dice_src ~= nil then
-        local s = obs.obs_source_get_settings(dice_src)
-        if obs.obs_data_get_string(s, "url") ~= dice_url
-            or obs.obs_data_get_int(s, "width") ~= cfg_dice_width
-            or obs.obs_data_get_int(s, "height") ~= cfg_dice_height then
-            obs.obs_data_set_string(s, "url", dice_url)
-            obs.obs_data_set_int(s, "width", cfg_dice_width)
-            obs.obs_data_set_int(s, "height", cfg_dice_height)
-            obs.obs_source_update(dice_src, s)
-        end
-        obs.obs_data_release(s)
-        obs.obs_source_release(dice_src)
-    end
-
-    local card_src = cfg_card_source_name ~= "" and obs.obs_get_source_by_name(cfg_card_source_name) or nil
-    if card_src ~= nil then
-        local s = obs.obs_source_get_settings(card_src)
-        if obs.obs_data_get_string(s, "url") ~= card_url then
-            obs.obs_data_set_string(s, "url", card_url)
-            obs.obs_source_update(card_src, s)
-        end
-        obs.obs_data_release(s)
-        obs.obs_source_release(card_src)
-    end
+local function on_create_dice_clicked(props, prop)
+    ensure_browser_source(cfg_dice_source_name, build_dice_url(), cfg_dice_width, cfg_dice_height)
+    return false
 end
 
-local function on_setup_source_clicked(props, prop)
-    ensure_all_sources()
+local function on_create_persist_card_clicked(props, prop)
+    ensure_browser_source(cfg_persist_card_source_name, build_persist_card_url(), cfg_card_width, cfg_card_height)
+    return false
+end
+
+local function on_create_temp_card_clicked(props, prop)
+    ensure_browser_source(cfg_temp_card_source_name, build_temp_card_url(), cfg_card_width, cfg_card_height)
+    return false
+end
+
+local function on_update_existing_clicked(props, prop)
+    refresh_existing_sources(true)
     return false
 end
 
 local function on_test_roll_clicked(props, prop)
     roll_seq = roll_seq + 1
     latest_roll_json = string.format(
-        '{"id":%d,"system":"daggerheart","isDuality":true,"rollType":"TRAIT","rollSource":"Agility","rollLabel":"Trait Roll","character":"Tegan Sapphire","title":"Agility - Trait Roll","outcome":"HOPE","outcomeLabel":"ÉXITO CON ESPERANZA","hopeValue":10,"fearValue":4,"modifier":2,"isCritical":false,"total":16,"dice":[{"type":"d12","role":"hope","value":10},{"type":"d12","role":"fear","value":4}]}',
+        '{"id":%d,"system":"daggerheart","isDuality":true,"rollType":"TRAIT","rollSource":"Agility","rollLabel":"Trait Roll","character":"Tegan Sapphire","title":"Agility - Trait Roll","outcome":"HOPE","outcomeLabel":"WITH HOPE","hopeValue":10,"fearValue":4,"modifier":2,"isCritical":false,"total":16,"dice":[{"type":"d12","role":"hope","value":10},{"type":"d12","role":"fear","value":4}]}',
         os.time() * 1000
     )
     obs.script_log(obs.LOG_INFO, string.format("[Daggerheart] Tirada de prueba #%d enviada al overlay.", roll_seq))
@@ -460,40 +519,131 @@ end
 function script_description()
     return [[
 <h3>Daggerheart 3D Dice Overlay (Roll20 -> OBS)</h3>
-<p>Inicia un puente HTTP local sin dependencias externas (<code>127.0.0.1</code>) para recibir las tiradas del Userscript de Roll20 y mostrar el overlay 3D en OBS.</p>
+<p>Inicia un puente HTTP local sin dependencias externas (<code>127.0.0.1</code>) para recibir las tiradas del Userscript de Roll20 y mostrar los dados 3D y las tarjetas en OBS.</p>
 <p><b>Uso rápido:</b></p>
 <ol>
   <li>Deja este script añadido en <i>Herramientas -> Scripts</i>.</li>
-  <li>La fuente de navegador se creará automáticamente en tu escena actual (o pulsa el botón inferior).</li>
+  <li>Crea solo las fuentes que necesites en tu escena actual desde la sección <b>Crear fuentes</b> (Dados 3D, Tarjeta persistente y/o Tarjeta temporal).</li>
   <li>Tira dados en Roll20 con el Userscript activo.</li>
 </ol>
 ]]
 end
 
+local function on_ui_visibility_modified(props, prop, settings)
+    local section = obs.obs_data_get_string(settings, "ui_section")
+    if section == nil or section == "" then
+        section = "general"
+    end
+    local show_test = obs.obs_data_get_bool(settings, "show_test_roll")
+
+    local grp_general = obs.obs_properties_get(props, "grp_general")
+    local grp_dice = obs.obs_properties_get(props, "grp_dice")
+    local grp_cards = obs.obs_properties_get(props, "grp_cards")
+    local grp_advanced = obs.obs_properties_get(props, "grp_advanced")
+
+    if grp_general ~= nil then obs.obs_property_set_visible(grp_general, section == "general") end
+    if grp_dice ~= nil then obs.obs_property_set_visible(grp_dice, section == "dice") end
+    if grp_cards ~= nil then obs.obs_property_set_visible(grp_cards, section == "cards") end
+    if grp_advanced ~= nil then obs.obs_property_set_visible(grp_advanced, section == "advanced") end
+
+    local btn_test = obs.obs_properties_get(props, "btn_test_roll")
+    if btn_test == nil and grp_advanced ~= nil then
+        local adv_content = obs.obs_property_group_content(grp_advanced)
+        if adv_content ~= nil then
+            btn_test = obs.obs_properties_get(adv_content, "btn_test_roll")
+        end
+    end
+    if btn_test ~= nil then
+        obs.obs_property_set_visible(btn_test, section == "advanced" and show_test)
+    end
+
+    return true
+end
+
 function script_properties()
     local props = obs.obs_properties_create()
-    obs.obs_properties_add_int(props, "port", "Puerto HTTP local", 1024, 65535, 1)
-    obs.obs_properties_add_text(props, "dice_source_name", "Fuente de Dados 3D", obs.OBS_TEXT_DEFAULT)
-    obs.obs_properties_add_int(props, "dice_width", "Ancho de la fuente de Dados (px)", 300, 3840, 20)
-    obs.obs_properties_add_int(props, "dice_height", "Alto de la fuente de Dados (px)", 300, 2160, 20)
-    obs.obs_properties_add_int(props, "dice_size", "Tamaño de los dados (px)", 60, 400, 10)
-    obs.obs_properties_add_text(props, "card_source_name", "Fuente de Tarjeta (Pop-up)", obs.OBS_TEXT_DEFAULT)
-    obs.obs_properties_add_int(props, "card_delay", "Retardo de la Tarjeta (ms)", 0, 5000, 100)
-    obs.obs_properties_add_bool(props, "auto_create", "Crear/actualizar fuentes automáticamente al iniciar OBS")
-    obs.obs_properties_add_button(props, "btn_setup_source", "Crear / Actualizar Fuentes en Escena Actual", on_setup_source_clicked)
-    obs.obs_properties_add_button(props, "btn_test_roll", "Enviar Tirada de Prueba al Overlay", on_test_roll_clicked)
+
+    local section_prop = obs.obs_properties_add_list(
+        props,
+        "ui_section",
+        "Sección",
+        obs.OBS_COMBO_TYPE_LIST,
+        obs.OBS_COMBO_FORMAT_STRING
+    )
+    obs.obs_property_list_add_string(section_prop, "General y crear fuentes", "general")
+    obs.obs_property_list_add_string(section_prop, "Dados 3D", "dice")
+    obs.obs_property_list_add_string(section_prop, "Tarjetas (Persistente / Temporal)", "cards")
+    obs.obs_property_list_add_string(section_prop, "Avanzado", "advanced")
+    obs.obs_property_set_modified_callback(section_prop, on_ui_visibility_modified)
+
+    -- Grupo 1: General y crear fuentes
+    local general_sub = obs.obs_properties_create()
+    obs.obs_properties_add_button(general_sub, "btn_create_dice", "Dados 3D", on_create_dice_clicked)
+    obs.obs_properties_add_button(general_sub, "btn_create_persist_card", "Tarjeta persistente", on_create_persist_card_clicked)
+    obs.obs_properties_add_button(general_sub, "btn_create_temp_card", "Tarjeta temporal", on_create_temp_card_clicked)
+    obs.obs_properties_add_button(general_sub, "btn_update_existing", "Actualizar fuentes existentes", on_update_existing_clicked)
+    obs.obs_properties_add_bool(general_sub, "auto_create", "Crear fuentes automáticamente al iniciar OBS")
+    local grp_general = obs.obs_properties_add_group(props, "grp_general", "Crear fuentes", obs.OBS_GROUP_NORMAL, general_sub)
+
+    -- Grupo 2: Dados 3D
+    local dice_sub = obs.obs_properties_create()
+    obs.obs_properties_add_text(dice_sub, "dice_source_name", "Nombre fuente Dados 3D", obs.OBS_TEXT_DEFAULT)
+    obs.obs_properties_add_int(dice_sub, "dice_width", "Ancho fuente Dados (px)", 300, 3840, 20)
+    obs.obs_properties_add_int(dice_sub, "dice_height", "Alto fuente Dados (px)", 300, 2160, 20)
+    obs.obs_properties_add_int(dice_sub, "dice_size", "Tamaño de los dados (px)", 60, 400, 10)
+    obs.obs_properties_add_int(dice_sub, "dice_duration", "Duración de dados en pantalla (ms)", 1000, 30000, 500)
+    local grp_dice = obs.obs_properties_add_group(props, "grp_dice", "Configuración de Dados 3D", obs.OBS_GROUP_NORMAL, dice_sub)
+
+    -- Grupo 3: Tarjetas
+    local cards_sub = obs.obs_properties_create()
+    obs.obs_properties_add_text(cards_sub, "persist_card_source_name", "Nombre fuente Tarjeta persistente", obs.OBS_TEXT_DEFAULT)
+    obs.obs_properties_add_text(cards_sub, "temp_card_source_name", "Nombre fuente Tarjeta temporal", obs.OBS_TEXT_DEFAULT)
+    obs.obs_properties_add_int(cards_sub, "card_width", "Ancho fuente Tarjetas (px)", 240, 1920, 10)
+    obs.obs_properties_add_int(cards_sub, "card_height", "Alto fuente Tarjetas (px)", 120, 1080, 10)
+    obs.obs_properties_add_float(cards_sub, "card_scale", "Escala de Tarjetas", 0.5, 2.0, 0.05)
+    obs.obs_properties_add_int(cards_sub, "card_delay", "Retardo de Tarjetas (ms)", 0, 5000, 100)
+    obs.obs_properties_add_int(cards_sub, "card_queue_delay", "Tiempo mínimo en cola por tirada (ms)", 0, 10000, 250)
+    obs.obs_properties_add_int(cards_sub, "card_duration", "Duración Tarjeta temporal (ms)", 1000, 30000, 500)
+    local grp_cards = obs.obs_properties_add_group(props, "grp_cards", "Configuración de Tarjetas", obs.OBS_GROUP_NORMAL, cards_sub)
+
+    -- Grupo 4: Avanzado
+    local adv_sub = obs.obs_properties_create()
+    obs.obs_properties_add_int(adv_sub, "port", "Puerto HTTP local", 1024, 65535, 1)
+    local show_test_prop = obs.obs_properties_add_bool(adv_sub, "show_test_roll", "Mostrar botón de tirada de prueba")
+    obs.obs_property_set_modified_callback(show_test_prop, on_ui_visibility_modified)
+    local btn_test = obs.obs_properties_add_button(adv_sub, "btn_test_roll", "Enviar Tirada de Prueba al Overlay", on_test_roll_clicked)
+    obs.obs_property_set_visible(btn_test, false)
+    local grp_advanced = obs.obs_properties_add_group(props, "grp_advanced", "Configuración avanzada", obs.OBS_GROUP_NORMAL, adv_sub)
+
+    -- Visibilidad inicial por defecto
+    obs.obs_property_set_visible(grp_general, true)
+    obs.obs_property_set_visible(grp_dice, false)
+    obs.obs_property_set_visible(grp_cards, false)
+    obs.obs_property_set_visible(grp_advanced, false)
+
     return props
 end
 
 function script_defaults(settings)
+    obs.obs_data_set_default_string(settings, "ui_section", "general")
+    obs.obs_data_set_default_bool(settings, "show_test_roll", false)
     obs.obs_data_set_default_int(settings, "port", 19455)
     obs.obs_data_set_default_string(settings, "dice_source_name", "Daggerheart - Dados 3D")
     obs.obs_data_set_default_int(settings, "dice_width", 1920)
     obs.obs_data_set_default_int(settings, "dice_height", 1080)
     obs.obs_data_set_default_int(settings, "dice_size", 180)
-    obs.obs_data_set_default_string(settings, "card_source_name", "Daggerheart - Tarjeta Tirada")
+    obs.obs_data_set_default_int(settings, "dice_duration", 9000)
+
+    obs.obs_data_set_default_string(settings, "persist_card_source_name", "Daggerheart - Tarjeta Persistente")
+    obs.obs_data_set_default_string(settings, "temp_card_source_name", "Daggerheart - Tarjeta Temporal")
+    obs.obs_data_set_default_int(settings, "card_width", 460)
+    obs.obs_data_set_default_int(settings, "card_height", 180)
+    obs.obs_data_set_default_double(settings, "card_scale", 1.0)
     obs.obs_data_set_default_int(settings, "card_delay", 2000)
-    obs.obs_data_set_default_bool(settings, "auto_create", true)
+    obs.obs_data_set_default_int(settings, "card_queue_delay", 2500)
+    obs.obs_data_set_default_int(settings, "card_duration", 9000)
+
+    obs.obs_data_set_default_bool(settings, "auto_create", false)
 end
 
 function script_update(settings)
@@ -501,11 +651,22 @@ function script_update(settings)
     if new_port < 1024 or new_port > 65535 then new_port = 19455 end
 
     cfg_dice_source_name = obs.obs_data_get_string(settings, "dice_source_name")
-    cfg_card_source_name = obs.obs_data_get_string(settings, "card_source_name")
     cfg_dice_width = math.min(3840, math.max(300, obs.obs_data_get_int(settings, "dice_width")))
     cfg_dice_height = math.min(2160, math.max(300, obs.obs_data_get_int(settings, "dice_height")))
     cfg_dice_size = math.min(400, math.max(60, obs.obs_data_get_int(settings, "dice_size")))
-    cfg_card_delay = obs.obs_data_get_int(settings, "card_delay")
+    cfg_dice_duration = math.min(30000, math.max(1000, obs.obs_data_get_int(settings, "dice_duration")))
+
+    cfg_persist_card_source_name = obs.obs_data_get_string(settings, "persist_card_source_name")
+    cfg_temp_card_source_name = obs.obs_data_get_string(settings, "temp_card_source_name")
+    cfg_card_width = math.min(1920, math.max(240, obs.obs_data_get_int(settings, "card_width")))
+    cfg_card_height = math.min(1080, math.max(120, obs.obs_data_get_int(settings, "card_height")))
+    local raw_scale = obs.obs_data_get_double(settings, "card_scale")
+    if raw_scale <= 0 then raw_scale = 1.0 end
+    cfg_card_scale = math.min(2.0, math.max(0.5, raw_scale))
+    cfg_card_delay = math.min(5000, math.max(0, obs.obs_data_get_int(settings, "card_delay")))
+    cfg_card_queue_delay = math.min(10000, math.max(0, obs.obs_data_get_int(settings, "card_queue_delay")))
+    cfg_card_duration = math.min(30000, math.max(1000, obs.obs_data_get_int(settings, "card_duration")))
+
     cfg_auto_create = obs.obs_data_get_bool(settings, "auto_create")
 
     if new_port ~= active_port or server_socket == nil then
@@ -513,7 +674,7 @@ function script_update(settings)
         start_server(cfg_port)
     end
 
-    refresh_existing_source_urls()
+    refresh_existing_sources(false)
 end
 
 function script_load(settings)
